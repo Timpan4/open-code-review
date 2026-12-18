@@ -567,3 +567,38 @@ func TestPlanRequired(t *testing.T) {
 		})
 	}
 }
+
+func TestUserPromptsPlaceRunStaticPrefixBeforeDiffs(t *testing.T) {
+	tpl, err := LoadDefault()
+	if err != nil {
+		t.Fatalf("LoadDefault: %v", err)
+	}
+	cases := []struct {
+		name string
+		msgs []ChatMessage
+	}{
+		{name: "plan_task", msgs: tpl.PlanTask.Messages},
+		{name: "main_task", msgs: tpl.MainTask.Messages},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var user string
+			for _, m := range tc.msgs {
+				if m.Role == "user" {
+					user = m.Content
+					break
+				}
+			}
+			diffsPos := strings.Index(user, "{{diffs}}")
+			if diffsPos < 0 {
+				t.Fatalf("%s user prompt missing {{diffs}}", tc.name)
+			}
+			for _, ph := range []string{"{{current_system_date_time}}", "{{requirement_background}}", "{{system_rule}}"} {
+				pos := strings.Index(user, ph)
+				if pos < 0 || pos > diffsPos {
+					t.Errorf("%s placeholder %s at %d, want before {{diffs}} at %d", tc.name, ph, pos, diffsPos)
+				}
+			}
+		})
+	}
+}

@@ -19,17 +19,20 @@ import (
 // Identity travels in the context, so the client is the only place it becomes
 // observable from outside package llm.
 type metaCaptureClient struct {
-	mu       sync.Mutex
-	metas    []llm.RequestMeta
-	haveMeta []bool
-	reply    string
+	mu          sync.Mutex
+	metas       []llm.RequestMeta
+	haveMeta    []bool
+	sessionKeys []string
+	reply       string
 }
 
 func (c *metaCaptureClient) CompletionsWithCtx(ctx context.Context, _ llm.ChatRequest) (*llm.ChatResponse, error) {
 	meta, ok := llm.RequestMetaFromContext(ctx)
+	sessionKey := llm.SessionKeyFromContext(ctx)
 	c.mu.Lock()
 	c.metas = append(c.metas, meta)
 	c.haveMeta = append(c.haveMeta, ok)
+	c.sessionKeys = append(c.sessionKeys, sessionKey)
 	c.mu.Unlock()
 
 	reply := c.reply
@@ -182,5 +185,61 @@ func TestNewRequestMeta_IsSingleSourceOfProviderAndModel(t *testing.T) {
 	}
 	if got != want {
 		t.Errorf("newRequestMeta = %+v, want %+v", got, want)
+	}
+}
+
+func TestSingleTurnTasksShareSessionCacheKeyAcrossGroups(t *testing.T) {
+	sess := session.New(t.TempDir(), "main", "test", session.SessionOptions{ReviewMode: "diff"})
+	collector := tool.NewCommentCollector()
+	collector.Add(model.LlmComment{Path: "a.go", Content: "finding a"})
+	collector.Add(model.LlmComment{Path: "b.go", Content: "finding b"})
+
+	client := &metaCaptureClient{reply: `[]`}
+	a := New(Args{
+		LLMClient:        client,
+		Provider:         "openai",
+		Model:            "test",
+		Session:          sess,
+		CommentCollector: collector,
+		Template: template.Template{
+			PlanTask: &template.LlmConversation{
+				Messages: []template.ChatMessage{{Role: "user", Content: "plan {{diffs}}"}},
+			},
+			ReviewFilterTask: &template.LlmConversation{
+				Messages: []template.ChatMessage{{Role: "user", Content: "filter {{comments}} {{path}} {{diff}}"}},
+			},
+			MaxTokens:           10000,
+			MaxToolRequestTimes: 5,
+			MainTask:            template.LlmConversation{Messages: []template.ChatMessage{{Role: "user", Content: "t"}}},
+		},
+	})
+	a.currentDate = "2026-12-18 01:00"
+
+	gA := FileGroup{Label: "a.go", Diffs: []model.Diff{{NewPath: "a.go", Diff: "+a"}}}
+	gB := FileGroup{Label: "b.go", Diffs: []model.Diff{{NewPath: "b.go", Diff: "+b"}}}
+
+	if _, err := a.executeGroupPlanPhase(context.Background(), gA, buildConcatenatedDiffs(gA.Diffs), "", ""); err != nil {
+		t.Fatalf("executeGroupPlanPhase(a.go): %v", err)
+	}
+	if _, err := a.executeGroupPlanPhase(context.Background(), gB, buildConcatenatedDiffs(gB.Diffs), "", ""); err != nil {
+		t.Fatalf("executeGroupPlanPhase(b.go): %v", err)
+	}
+	a.executeGroupReviewFilter(context.Background(), gA, nil)
+	a.executeGroupReviewFilter(context.Background(), gB, nil)
+
+	client.mu.Lock()
+	keys := append([]string(nil), client.sessionKeys...)
+	client.mu.Unlock()
+
+	if len(keys) != 4 {
+		t.Fatalf("got %d requests, want 4", len(keys))
+	}
+	wantPlan := llm.SessionTaskKey(sess.SessionID, string(session.PlanTask), "")
+	if keys[0] != wantPlan || keys[1] != wantPlan {
+		t.Errorf("plan session keys = (%q, %q), want both %q", keys[0], keys[1], wantPlan)
+	}
+	wantFilter := llm.SessionTaskKey(sess.SessionID, string(session.ReviewFilterTask), "")
+	if keys[2] != wantFilter || keys[3] != wantFilter {
+		t.Errorf("filter session keys = (%q, %q), want both %q", keys[2], keys[3], wantFilter)
 	}
 }

@@ -1863,8 +1863,10 @@ func (a *Agent) executeGroupPlanPhase(ctx context.Context, g FileGroup, concaten
 	gk := fileGroupKey(g.Diffs)
 	fs := a.session.GetOrCreateFileSession(gk)
 	rec := fs.AppendTaskRecord(session.PlanTask, messages)
+	// Single-turn per group: share one cache key across all plan calls in the
+	// session so subsequent groups hit the prompt cache on the shared prefix.
 	ctx = llm.ContextWithSessionKey(ctx,
-		llm.SessionTaskKey(a.session.SessionID, string(session.PlanTask), gk))
+		llm.SessionTaskKey(a.session.SessionID, string(session.PlanTask), ""))
 	startTime := time.Now()
 	reqCtx := llm.WithRequestMeta(ctx, a.newRequestMeta(gk, session.PlanTask, rec.RequestNo))
 
@@ -1953,8 +1955,10 @@ func (a *Agent) executeGroupReviewFilter(ctx context.Context, g FileGroup, from 
 
 	fs := a.session.GetOrCreateFileSession(groupKey)
 	rec := fs.AppendTaskRecord(session.ReviewFilterTask, messages)
+	// Single-turn per group: share one cache key across all filter calls in the
+	// session so subsequent groups reuse the cached filter instructions.
 	ctx = llm.ContextWithSessionKey(ctx,
-		llm.SessionTaskKey(a.session.SessionID, string(session.ReviewFilterTask), groupKey))
+		llm.SessionTaskKey(a.session.SessionID, string(session.ReviewFilterTask), ""))
 	startTime := time.Now()
 	reqCtx := llm.WithRequestMeta(ctx, a.newRequestMeta(groupKey, session.ReviewFilterTask, rec.RequestNo))
 

@@ -865,8 +865,10 @@ func (a *Agent) maybeRunPlan(ctx context.Context, it model.ScanItem, rule string
 
 	fs := a.session.GetOrCreateFileSession(it.Path)
 	rec := fs.AppendTaskRecord(session.PlanTask, messages)
+	// Single-turn per file: share one cache key across all scan plan calls in
+	// the session so subsequent files hit the prompt cache on the shared prefix.
 	ctx = llm.ContextWithSessionKey(ctx,
-		llm.SessionTaskKey(a.session.SessionID, string(session.PlanTask), it.Path))
+		llm.SessionTaskKey(a.session.SessionID, string(session.PlanTask), ""))
 	startTime := time.Now()
 
 	resp, err := a.args.LLMClient.CompletionsWithCtx(ctx, llm.ChatRequest{
